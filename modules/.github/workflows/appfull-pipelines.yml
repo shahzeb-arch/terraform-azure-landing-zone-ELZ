@@ -1,0 +1,170 @@
+name: 🚀 Application DevSecOps Pipeline
+
+on:
+  pull_request:
+  push:
+    branches: [ main ]
+
+env:
+  ACR_NAME: myacr.azurecr.io
+  IMAGE_NAME: myapp
+  AKS_CLUSTER: aks-prod
+  AKS_RG: rg-aks-prod
+
+##################################
+# JOB 1: CODE QUALITY & TEST
+##################################
+jobs:
+  code-quality:
+    name: 🧪 Code Quality & Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # Example: Python App
+      - name: Install Dependencies
+        run: |
+          pip install flake8 pytest
+
+      - name: Lint Check
+        run: flake8 .
+
+      - name: Unit Tests
+        run: pytest || exit 1
+
+##################################
+# JOB 2: SECURITY - SOURCE LEVEL
+##################################
+  source-security:
+    name: 🔐 Source Code Security
+    needs: code-quality
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # ---- Secrets Scan ----
+      - name: Gitleaks Scan
+        uses: gitleaks/gitleaks-action@v2
+        with:
+          fail: true
+
+      # ---- SAST ----
+      - name: Semgrep Scan
+        uses: returntocorp/semgrep-action@v1
+        with:
+          config: auto
+          severity: ERROR
+
+##################################
+# JOB 3: DEPENDENCY SECURITY
+##################################
+  dependency-security:
+    name: 📦 Dependency Scan
+    needs: source-security
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Trivy FS Scan
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: fs
+          severity: HIGH,CRITICAL
+          exit-code: 1
+
+##################################
+# JOB 4: CONTAINER BUILD & SECURITY
+##################################
+  container-security:
+    name: 🐳 Container Build & Scan
+    needs: dependency-security
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # ---- Dockerfile Lint ----
+      - name: Hadolint
+        uses: hadolint/hadolint-action@v3.1.0
+
+      # ---- Build Image ----
+      - name: Docker Build
+        run: docker build -t $IMAGE_NAME:scan .
+
+      # ---- Image Scan ----
+      - name: Trivy Image Scan
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: $IMAGE_NAME:scan
+          severity: HIGH,CRITICAL
+          exit-code: 1
+
+##################################
+# JOB 5: PUSH IMAGE
+##################################
+  push-image:
+    name: 📤 Push Image to ACR
+    needs: container-security
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Azure Login
+        uses: azure/login@v2
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+
+      - name: Build & Push
+        run: |
+          az acr login --name $ACR_NAME
+          docker build -t $ACR_NAME/$IMAGE_NAME:${{ github.sha }} .
+          docker push $ACR_NAME/$IMAGE_NAME:${{ github.sha }}
+
+##################################
+# JOB 6: DEPLOY TO AKS (SECURE)
+##################################
+  deploy-aks:
+    name: ☸️ Secure AKS Deployment
+    needs: push-image
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Azure Login
+        uses: azure/login@v2
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+
+      - name: Get AKS Credentials
+        run: az aks get-credentials -g $AKS_RG -n $AKS_CLUSTER --overwrite-existing
+
+      - name: Deploy
+        run: |
+          kubectl set image deployment/myapp myapp=$ACR_NAME/$IMAGE_NAME:${{ github.sha }}
+
+      # ---- Runtime Security Validation ----
+      - name: Verify Pod Security
+        run: |
+          kubectl get pods
+          kubectl describe pod -l app=myapp
+##################################
+# JOB 7: DAST - OWASP ZAP
+##################################
+  dast-security:
+    name: 🌐 DAST – OWASP ZAP
+    needs: deploy-aks
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: ZAP Baseline Scan
+        uses: zaproxy/action-baseline@v0.11.0
+        with:
+          target: "https://myapp.example.com"
+          rules_file_name: ".zap/rules.tsv"
+          fail_action: true
+          

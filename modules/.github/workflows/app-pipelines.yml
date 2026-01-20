@@ -1,0 +1,50 @@
+name: Phoenix | AKS Application Deployment
+
+on:
+  push:
+    branches: [ main ]
+
+env:
+  ACR_NAME: myacr
+  IMAGE_NAME: myapp
+  AKS_CLUSTER: aks-prod
+  AKS_RG: rg-aks-prod
+  NAMESPACE: app-prod
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # Azure Login (OIDC)
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      # Login ACR
+      - name: ACR Login
+        run: az acr login --name $ACR_NAME
+
+      # Build & Push Image
+      - name: Build & Push Docker Image
+        run: |
+          docker build -t $ACR_NAME.azurecr.io/$IMAGE_NAME:${{ github.sha }} .
+          docker push $ACR_NAME.azurecr.io/$IMAGE_NAME:${{ github.sha }}
+
+      # Get AKS credentials
+      - name: Get AKS Credentials
+        run: az aks get-credentials \
+          --resource-group $AKS_RG \
+          --name $AKS_CLUSTER \
+          --overwrite-existing
+
+      # Replace image tag & deploy
+      - name: Deploy to AKS
+        run: |
+          sed -i "s/{{IMAGE_TAG}}/${{ github.sha }}/g" k8s/deployment.yaml
+          kubectl apply -f k8s/namespace.yaml
+          kubectl apply -f k8s/
